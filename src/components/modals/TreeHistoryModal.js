@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import {
   Modal,
   Button,
@@ -15,8 +15,10 @@ import {
   Tooltip,
   Table,
   ButtonGroup,
+  Form,
 } from "react-bootstrap";
 import { toast } from "react-hot-toast";
+import { supabase } from "@/lib/supabase";
 
 const TreeHistoryModal = ({ show, onHide, selectedTree, selectedPosition }) => {
   const [careLogs, setCareLogs] = useState([]);
@@ -24,12 +26,56 @@ const TreeHistoryModal = ({ show, onHide, selectedTree, selectedPosition }) => {
   const [selectedImage, setSelectedImage] = useState(null);
   const [showImageModal, setShowImageModal] = useState(false);
   const [viewMode, setViewMode] = useState("timeline"); // "timeline" or "table"
+  const [showAddForm, setShowAddForm] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [uploadingImage, setUploadingImage] = useState(false);
+  const [previewImages, setPreviewImages] = useState([]);
+  const fileInputRef = useRef(null);
+
+  const [formData, setFormData] = useState({
+    activity_type: "Watering",
+    description: "",
+    notes: "",
+    images: [],
+  });
+
+  const activityTypes = [
+    { value: "Watering", icon: "💧", label: "Watering" },
+    { value: "Fertilizing", icon: "🌱", label: "Fertilizing" },
+    { value: "Pruning", icon: "✂️", label: "Pruning" },
+    { value: "Pest Control", icon: "🐛", label: "Pest Control" },
+    { value: "Disease Treatment", icon: "💊", label: "Disease Treatment" },
+    { value: "Harvesting", icon: "🍎", label: "Harvesting" },
+    { value: "Soil Testing", icon: "🧪", label: "Soil Testing" },
+    { value: "Mulching", icon: "🍂", label: "Mulching" },
+    { value: "Transplanting", icon: "🌳", label: "Transplanting" },
+    { value: "General Inspection", icon: "👀", label: "General Inspection" },
+    { value: "Photo Update", icon: "📸", label: "Photo Update" },
+  ];
 
   useEffect(() => {
     if (show && selectedTree?.tree_id) {
       fetchTreeHistory();
     }
   }, [show, selectedTree?.tree_id]);
+
+  // Reset form when modal closes
+  useEffect(() => {
+    if (!show) {
+      resetForm();
+    }
+  }, [show]);
+
+  const resetForm = () => {
+    setFormData({
+      activity_type: "Watering",
+      description: "",
+      notes: "",
+      images: [],
+    });
+    setPreviewImages([]);
+    setShowAddForm(false);
+  };
 
   const fetchTreeHistory = async () => {
     if (!selectedTree?.tree_id) return;
@@ -52,6 +98,123 @@ const TreeHistoryModal = ({ show, onHide, selectedTree, selectedPosition }) => {
       toast.error("Failed to load tree history");
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleImageUpload = async (e) => {
+    const files = Array.from(e.target.files);
+    if (files.length === 0) return;
+
+    setUploadingImage(true);
+    const uploadedUrls = [];
+
+    try {
+      for (const file of files) {
+        // Validate file type
+        if (!file.type.startsWith("image/")) {
+          toast.error(`${file.name} is not an image`);
+          continue;
+        }
+
+        // Validate file size (max 5MB)
+        if (file.size > 5 * 1024 * 1024) {
+          toast.error(`${file.name} is too large. Max size is 5MB`);
+          continue;
+        }
+
+        const timestamp = Date.now();
+        const randomId = Math.random().toString(36).substring(2);
+        const fileExtension = file.name.split(".").pop();
+        const fileName = `tree-care-logs/${selectedTree.tree_id}/${timestamp}-${randomId}.${fileExtension}`;
+
+        const { data, error } = await supabase.storage
+          .from("images")
+          .upload(fileName, file, {
+            cacheControl: "3600",
+            upsert: false,
+          });
+
+        if (error) {
+          console.error("Upload error:", error);
+          toast.error(`Failed to upload ${file.name}`);
+          continue;
+        }
+
+        // Get public URL
+        const { data: urlData } = supabase.storage
+          .from("images")
+          .getPublicUrl(fileName);
+
+        if (urlData?.publicUrl) {
+          uploadedUrls.push(urlData.publicUrl);
+          setPreviewImages((prev) => [...prev, urlData.publicUrl]);
+        }
+      }
+
+      if (uploadedUrls.length > 0) {
+        setFormData((prev) => ({
+          ...prev,
+          images: [...prev.images, ...uploadedUrls],
+        }));
+        toast.success(`${uploadedUrls.length} image(s) uploaded successfully`);
+      }
+    } catch (error) {
+      console.error("Error uploading images:", error);
+      toast.error("Failed to upload images");
+    } finally {
+      setUploadingImage(false);
+      // Reset file input
+      if (fileInputRef.current) {
+        fileInputRef.current.value = "";
+      }
+    }
+  };
+
+  const removePreviewImage = (index) => {
+    setPreviewImages((prev) => prev.filter((_, i) => i !== index));
+    setFormData((prev) => ({
+      ...prev,
+      images: prev.images.filter((_, i) => i !== index),
+    }));
+  };
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+
+    if (!formData.description.trim()) {
+      toast.error("Please enter a description");
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const response = await fetch("/api/tree-care-logs", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          tree_id: selectedTree.tree_id,
+          activity_type: formData.activity_type,
+          description: formData.description,
+          notes: formData.notes,
+          images: formData.images,
+        }),
+      });
+
+      if (!response.ok) {
+        const errorData = await response.json();
+        throw new Error(errorData.error || "Failed to add entry");
+      }
+
+      toast.success("Care log entry added successfully!");
+      resetForm();
+      fetchTreeHistory(); // Refresh the list
+    } catch (error) {
+      console.error("Error adding care log:", error);
+      toast.error(error.message || "Failed to add entry");
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -128,7 +291,7 @@ const TreeHistoryModal = ({ show, onHide, selectedTree, selectedPosition }) => {
               <Spinner animation="border" variant="success" />
               <p className="mt-3 text-muted">Loading tree history...</p>
             </div>
-          ) : careLogs.length === 0 ? (
+          ) : careLogs.length === 0 && !showAddForm ? (
             <Alert variant="info" className="text-center">
               <div className="mb-3">
                 <i
@@ -143,7 +306,7 @@ const TreeHistoryModal = ({ show, onHide, selectedTree, selectedPosition }) => {
               </p>
               <Button
                 variant="success"
-                href={`/trees/${selectedTree.tree_id}`}
+                onClick={() => setShowAddForm(true)}
                 className="me-2"
               >
                 <i className="ti-plus me-1"></i>
@@ -451,6 +614,201 @@ const TreeHistoryModal = ({ show, onHide, selectedTree, selectedPosition }) => {
           )}
         </Modal.Body>
 
+        {/* Add New Entry Form */}
+        {showAddForm && (
+          <div className="border-top bg-light p-4">
+            <div className="d-flex justify-content-between align-items-center mb-3">
+              <h5 className="mb-0">
+                <i className="ti-plus me-2 text-success"></i>
+                Add New Care Log Entry
+              </h5>
+              <Button
+                variant="outline-secondary"
+                size="sm"
+                onClick={() => setShowAddForm(false)}
+              >
+                <i className="ti-close"></i>
+              </Button>
+            </div>
+            <Form onSubmit={handleSubmit}>
+              <Row>
+                <Col md={6}>
+                  <Form.Group className="mb-3">
+                    <Form.Label>
+                      <strong>Activity Type</strong>
+                    </Form.Label>
+                    <Form.Select
+                      value={formData.activity_type}
+                      onChange={(e) =>
+                        setFormData({
+                          ...formData,
+                          activity_type: e.target.value,
+                        })
+                      }
+                    >
+                      {activityTypes.map((type) => (
+                        <option key={type.value} value={type.value}>
+                          {type.icon} {type.label}
+                        </option>
+                      ))}
+                    </Form.Select>
+                  </Form.Group>
+                </Col>
+                <Col md={6}>
+                  <Form.Group className="mb-3">
+                    <Form.Label>
+                      <strong>Description</strong>{" "}
+                      <span className="text-danger">*</span>
+                    </Form.Label>
+                    <Form.Control
+                      type="text"
+                      placeholder="What did you do? (e.g., Watered the tree)"
+                      value={formData.description}
+                      onChange={(e) =>
+                        setFormData({
+                          ...formData,
+                          description: e.target.value,
+                        })
+                      }
+                      required
+                    />
+                  </Form.Group>
+                </Col>
+              </Row>
+              <Form.Group className="mb-3">
+                <Form.Label>
+                  <strong>Notes</strong>{" "}
+                  <small className="text-muted">(optional)</small>
+                </Form.Label>
+                <Form.Control
+                  as="textarea"
+                  rows={2}
+                  placeholder="Additional observations, measurements, or reminders..."
+                  value={formData.notes}
+                  onChange={(e) =>
+                    setFormData({ ...formData, notes: e.target.value })
+                  }
+                />
+              </Form.Group>
+
+              {/* Image Upload Section */}
+              <Form.Group className="mb-3">
+                <Form.Label>
+                  <strong>Photos</strong>{" "}
+                  <small className="text-muted">
+                    (optional - max 5MB each)
+                  </small>
+                </Form.Label>
+                <div className="d-flex gap-2 flex-wrap align-items-center mb-2">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    onChange={handleImageUpload}
+                    style={{ display: "none" }}
+                  />
+                  <Button
+                    variant="outline-success"
+                    size="sm"
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={uploadingImage}
+                  >
+                    {uploadingImage ? (
+                      <>
+                        <Spinner
+                          animation="border"
+                          size="sm"
+                          className="me-1"
+                        />
+                        Uploading...
+                      </>
+                    ) : (
+                      <>
+                        <i className="ti-camera me-1"></i>
+                        Add Photos
+                      </>
+                    )}
+                  </Button>
+                  {previewImages.length > 0 && (
+                    <small className="text-success">
+                      {previewImages.length} photo(s) added
+                    </small>
+                  )}
+                </div>
+                {/* Image Previews */}
+                {previewImages.length > 0 && (
+                  <div className="d-flex gap-2 flex-wrap">
+                    {previewImages.map((url, index) => (
+                      <div
+                        key={index}
+                        className="position-relative"
+                        style={{ width: "80px", height: "80px" }}
+                      >
+                        <Image
+                          src={url}
+                          alt={`Preview ${index + 1}`}
+                          className="img-thumbnail"
+                          style={{
+                            width: "100%",
+                            height: "100%",
+                            objectFit: "cover",
+                            borderRadius: "8px",
+                          }}
+                        />
+                        <Button
+                          variant="danger"
+                          size="sm"
+                          className="position-absolute top-0 end-0 p-0"
+                          style={{
+                            width: "20px",
+                            height: "20px",
+                            borderRadius: "50%",
+                            transform: "translate(25%, -25%)",
+                          }}
+                          onClick={() => removePreviewImage(index)}
+                        >
+                          <i
+                            className="ti-close"
+                            style={{ fontSize: "10px" }}
+                          ></i>
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </Form.Group>
+
+              <div className="d-flex gap-2 justify-content-end">
+                <Button
+                  variant="outline-secondary"
+                  onClick={() => setShowAddForm(false)}
+                  disabled={submitting}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  variant="success"
+                  type="submit"
+                  disabled={submitting || uploadingImage}
+                >
+                  {submitting ? (
+                    <>
+                      <Spinner animation="border" size="sm" className="me-1" />
+                      Saving...
+                    </>
+                  ) : (
+                    <>
+                      <i className="ti-check me-1"></i>
+                      Save Entry
+                    </>
+                  )}
+                </Button>
+              </div>
+            </Form>
+          </div>
+        )}
+
         <Modal.Footer className="bg-light">
           <div className="d-flex justify-content-between align-items-center w-100">
             <div>
@@ -465,10 +823,12 @@ const TreeHistoryModal = ({ show, onHide, selectedTree, selectedPosition }) => {
                 <i className="ti-close me-1"></i>
                 Close
               </Button>
-              <Button variant="success" href={`/trees/${selectedTree.tree_id}`}>
-                <i className="ti-plus me-1"></i>
-                Add New Entry
-              </Button>
+              {!showAddForm && (
+                <Button variant="success" onClick={() => setShowAddForm(true)}>
+                  <i className="ti-plus me-1"></i>
+                  Add New Entry
+                </Button>
+              )}
             </div>
           </div>
         </Modal.Footer>
