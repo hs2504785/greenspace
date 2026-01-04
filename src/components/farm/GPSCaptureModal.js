@@ -73,8 +73,8 @@ const GPSCaptureModal = ({
 
     const options = {
       enableHighAccuracy: true,
-      timeout: 10000,
-      maximumAge: 0,
+      timeout: 30000, // 30 seconds timeout for better reliability
+      maximumAge: 60000, // Allow cached location up to 1 minute old
     };
 
     navigator.geolocation.getCurrentPosition(
@@ -105,21 +105,25 @@ const GPSCaptureModal = ({
         setCapturing(false);
         let errorMessage = "Failed to get location";
 
+        // GeolocationPositionError codes: 1 = PERMISSION_DENIED, 2 = POSITION_UNAVAILABLE, 3 = TIMEOUT
         switch (error.code) {
-          case error.PERMISSION_DENIED:
+          case 1: // PERMISSION_DENIED
             errorMessage =
-              "Location access denied. Please enable location permissions.";
+              "Location access denied. Please enable location permissions in your browser settings.";
             break;
-          case error.POSITION_UNAVAILABLE:
-            errorMessage = "Location information is unavailable.";
+          case 2: // POSITION_UNAVAILABLE
+            errorMessage = "Location information is unavailable. Please check your GPS/location settings.";
             break;
-          case error.TIMEOUT:
+          case 3: // TIMEOUT
             errorMessage = "Location request timed out. Please try again.";
             break;
+          default:
+            errorMessage = `Location error: ${error.message || 'Unknown error'}`;
         }
 
         toast.error(errorMessage);
-        console.error("Geolocation error:", error);
+        // Use console.warn to avoid Next.js error overlay
+        console.warn("Geolocation failed:", `Code: ${error.code}, Message: ${error.message || 'No message'}`);
       },
       options
     );
